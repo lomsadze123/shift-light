@@ -35,7 +35,15 @@
           "enableBackgroundPlayback": false
         }
       ],
-      "expo-asset"
+      "expo-asset",
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": false,
+          "modes": [],
+          "bluetoothAlwaysPermission": "Connects to your OBD-II Bluetooth adapter to read engine RPM."
+        }
+      ]
     ]
   }
 }

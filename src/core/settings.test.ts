@@ -10,11 +10,13 @@ describe('sanitizeSettings', () => {
       hysteresisRpm: 250,
       tcpHost: '192.168.88.156',
       tcpPort: 35001,
+      bleDeviceId: 'A1B2C3D4-0000-4000-8000-0123456789AB',
+      bleDeviceName: 'vLinker MC-IOS',
     };
     expect(sanitizeSettings(settings)).toEqual(settings);
   });
 
-  it('upgrades settings saved before the TCP fields existed', () => {
+  it('upgrades settings saved before the TCP and BLE fields existed', () => {
     expect(sanitizeSettings({ thresholdRpm: 6000, leadMs: 150, hysteresisRpm: 200 })).toEqual({
       ...DEFAULT_SETTINGS,
       thresholdRpm: 6000,
@@ -37,6 +39,23 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ tcpPort: 0 }).tcpPort).toBe(1);
     expect(sanitizeSettings({ tcpPort: 70000 }).tcpPort).toBe(65535);
     expect(sanitizeSettings({ tcpPort: 35000.4 }).tcpPort).toBe(35000);
+  });
+
+  it.each(['A1B2C3D4-0000-4000-8000-0123456789AB', '00:1D:A5:68:98:8B'])(
+    'accepts device id %j',
+    (bleDeviceId) => {
+      expect(sanitizeSettings({ bleDeviceId }).bleDeviceId).toBe(bleDeviceId);
+    },
+  );
+
+  it.each(['', 'id with spaces', 'x'.repeat(65), 7])('rejects device id %j', (bleDeviceId) => {
+    expect(sanitizeSettings({ bleDeviceId }).bleDeviceId).toBe('');
+  });
+
+  it('cleans the device name', () => {
+    expect(sanitizeSettings({ bleDeviceName: ' OBD\r\nII\u0000 ' }).bleDeviceName).toBe('OBDII');
+    expect(sanitizeSettings({ bleDeviceName: 'n'.repeat(100) }).bleDeviceName).toHaveLength(64);
+    expect(sanitizeSettings({ bleDeviceName: null }).bleDeviceName).toBe('');
   });
 
   it('fills missing values with defaults', () => {

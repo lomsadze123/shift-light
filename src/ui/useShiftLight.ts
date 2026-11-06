@@ -6,6 +6,7 @@ import { type PollerStats, RpmPoller, type RpmSample } from '../core/rpmPoller';
 import type { Settings } from '../core/settings';
 import { ShiftLight } from '../core/shiftLight';
 import type { Transport } from '../core/transport';
+import { BleTransport } from '../transports/ble';
 import { MockTransport } from '../transports/mock';
 import { SimulatedCar } from '../transports/simulatedCar';
 import { TcpTransport } from '../transports/tcp';
@@ -33,14 +34,21 @@ function message(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
-const TCP_HINT =
-  'Is the emulator running with "elm -n 35000 -i 0.0.0.0", on the same Wi-Fi, ' +
-  'and is Local Network access allowed for this app (Settings → Privacy)?';
+/** Shown under a failed connection: the usual causes per connection kind. */
+const HINTS: Partial<Record<ConnectionKind, string>> = {
+  tcp:
+    'Is the emulator running with "elm -n 35000 -i 0.0.0.0", on the same Wi-Fi, ' +
+    'and is Local Network access allowed for this app (Settings → Privacy)?',
+  ble:
+    'Is the adapter plugged in with the ignition on, not connected to another app, ' +
+    'and is Bluetooth allowed for this app?',
+};
 
 /** Build the transport for a connection kind, or explain why it can't be built. */
 function createTransport(
   kind: ConnectionKind,
   settings: Settings,
+  debugLog: DebugLog,
 ): { transport: Transport; label: string } | { error: string } {
   switch (kind) {
     case 'mock': {
@@ -58,7 +66,13 @@ function createTransport(
         label: `${settings.tcpHost}:${settings.tcpPort}`,
       };
     case 'ble':
-      return { error: 'BLE is not available yet' };
+      if (settings.bleDeviceId === '') return { error: 'Scan and choose your adapter first' };
+      return {
+        transport: new BleTransport(settings.bleDeviceId, {
+          log: (text) => debugLog.add('info', text),
+        }),
+        label: settings.bleDeviceName || settings.bleDeviceId,
+      };
   }
 }
 
@@ -130,7 +144,7 @@ export function useShiftLight(settings: Settings) {
   const connect = useCallback(
     async (kind: ConnectionKind) => {
       if (pipeline.current) return;
-      const created = createTransport(kind, settingsRef.current);
+      const created = createTransport(kind, settingsRef.current, debugLog);
       if ('error' in created) {
         setConnection('failed');
         setError(created.error);
@@ -155,7 +169,8 @@ export function useShiftLight(settings: Settings) {
         if (myAttempt !== attempt.current) return;
         debugLog.add('error', `Connect failed: ${message(err)}`);
         setConnection('failed');
-        setError(kind === 'tcp' ? `${message(err)}\n${TCP_HINT}` : message(err));
+        const hint = HINTS[kind];
+        setError(hint ? `${message(err)}\n${hint}` : message(err));
         return;
       }
 

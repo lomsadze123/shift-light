@@ -2,6 +2,7 @@ import { memo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Settings } from '../core/settings';
+import { BleSettings } from './BleSettings';
 import { TcpSettings } from './TcpSettings';
 import { colors, spacing } from './theme';
 import type { ConnectionKind, ConnectionState } from './useShiftLight';
@@ -9,7 +10,7 @@ import type { ConnectionKind, ConnectionState } from './useShiftLight';
 const OPTIONS: { kind: ConnectionKind; label: string; available: boolean; note?: string }[] = [
   { kind: 'mock', label: 'Mock', available: true },
   { kind: 'tcp', label: 'TCP', available: true, note: 'emulator' },
-  { kind: 'ble', label: 'BLE', available: false, note: 'Phase 7' },
+  { kind: 'ble', label: 'BLE', available: true, note: 'adapter' },
 ];
 
 interface Props {
@@ -57,6 +58,14 @@ export const ConnectionPicker = memo(function ConnectionPicker({
         <TcpSettings
           host={settings.tcpHost}
           port={settings.tcpPort}
+          onChange={onSettingsChange}
+          disabled={busy}
+        />
+      )}
+      {kind === 'ble' && (
+        <BleSettings
+          deviceId={settings.bleDeviceId}
+          deviceName={settings.bleDeviceName}
           onChange={onSettingsChange}
           disabled={busy}
         />

@@ -6,6 +6,10 @@ export interface Settings {
   /** ELM327 emulator address for the TCP connection (development). Empty = not set. */
   tcpHost: string;
   tcpPort: number;
+  /** The chosen OBD adapter (BLE device id, per phone on iOS). Empty = none chosen yet. */
+  bleDeviceId: string;
+  /** Its advertised name, only for display. */
+  bleDeviceName: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -14,6 +18,8 @@ export const DEFAULT_SETTINGS: Settings = {
   hysteresisRpm: 200,
   tcpHost: '',
   tcpPort: 35000,
+  bleDeviceId: '',
+  bleDeviceName: '',
 };
 
 type NumericSetting = 'thresholdRpm' | 'leadMs' | 'hysteresisRpm' | 'tcpPort';
@@ -28,6 +34,9 @@ export const SETTING_LIMITS: Record<NumericSetting, { min: number; max: number; 
 
 // IPv4, IPv6 or a host name: letters, digits, dots, colons and dashes only.
 const HOST_PATTERN = /^[A-Za-z0-9.:-]{1,253}$/;
+// iOS gives a UUID, Android a MAC address.
+const DEVICE_ID_PATTERN = /^[A-Za-z0-9:-]{1,64}$/;
+const MAX_NAME_LENGTH = 64;
 
 function cleanNumber(key: NumericSetting, value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_SETTINGS[key];
@@ -40,6 +49,18 @@ function cleanHost(value: unknown): string {
   if (typeof value !== 'string') return DEFAULT_SETTINGS.tcpHost;
   const host = value.trim();
   return HOST_PATTERN.test(host) ? host : DEFAULT_SETTINGS.tcpHost;
+}
+
+function cleanDeviceId(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_SETTINGS.bleDeviceId;
+  return DEVICE_ID_PATTERN.test(value) ? value : DEFAULT_SETTINGS.bleDeviceId;
+}
+
+/** Device names come from the air: drop control characters and cap the length. */
+function cleanName(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_SETTINGS.bleDeviceName;
+  const printable = [...value].filter((ch) => ch >= ' ' && ch !== '\u007f').join('');
+  return printable.trim().slice(0, MAX_NAME_LENGTH);
 }
 
 /**
@@ -55,6 +76,8 @@ export function sanitizeSettings(input: unknown): Settings {
     hysteresisRpm: cleanNumber('hysteresisRpm', source.hysteresisRpm),
     tcpHost: cleanHost(source.tcpHost),
     tcpPort: cleanNumber('tcpPort', source.tcpPort),
+    bleDeviceId: cleanDeviceId(source.bleDeviceId),
+    bleDeviceName: cleanName(source.bleDeviceName),
   };
 }
 

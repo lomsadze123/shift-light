@@ -39,7 +39,12 @@ module.exports = defineConfig([
   },
   {
     // Pure transports. Platform-specific ones (tcpNode, tcpNative, ble) are not listed.
-    files: ['src/transports/simulatedCar.ts', 'src/transports/mock.ts', 'src/transports/tcp.ts'],
+    files: [
+      'src/transports/simulatedCar.ts',
+      'src/transports/mock.ts',
+      'src/transports/tcp.ts',
+      'src/transports/bleHelpers.ts',
+    ],
     rules: {
       'no-restricted-imports': ['error', { patterns: [platformImports] }],
     },

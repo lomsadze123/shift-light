@@ -13,6 +13,7 @@
     "expo-system-ui": "~58.0.7",
     "react": "19.3.0",
     "react-native": "0.88.1",
+    "react-native-ble-plx": "^3.5.1",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-tcp-socket": "^6.4.3"
   },
