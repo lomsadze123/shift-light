@@ -130,6 +130,38 @@ describe('ShiftLight hysteresis', () => {
     expect(light.update(null, 300).active).toBe(false);
   });
 
+  it('stays on while the prediction is still above the threshold', () => {
+    // leadMs 500 fires around 3500 RPM, long before RPM is within the hysteresis band. Without
+    // the `predicted < threshold` rule it would turn off after minOnMs and fire again.
+    const { frames } = drive({ thresholdRpm: 5000, leadMs: 500 }, (t) => 2000 + 3 * t, 2000);
+    const ons = turnOns(frames);
+    expect(ons).toHaveLength(1);
+    expect(frames.filter((f) => f.t > ons[0].t).every((f) => f.active)).toBe(true);
+  });
+
+  it('does not turn back on from the same sample it turned off with', () => {
+    const light = new ShiftLight({
+      thresholdRpm: 5000,
+      hysteresisRpm: 200,
+      leadMs: 300,
+      minOnMs: 300,
+      rateWindowMs: 250,
+    });
+    expect(light.update({ rpm: 5000, t: 0 }, 0).active).toBe(true);
+    light.update({ rpm: 4600, t: 100 }, 100);
+    light.update({ rpm: 4650, t: 200 }, 200);
+    // Rising 500 RPM/s, predicted 4850: below the threshold, so the light turns off.
+    expect(light.update({ rpm: 4700, t: 300 }, 300).active).toBe(false);
+
+    // Extrapolating the same sample further reaches the threshold: no new evidence, stay off.
+    const later = light.update(null, 600);
+    expect(later.predictedRpm).toBeGreaterThanOrEqual(5000);
+    expect(later.active).toBe(false);
+
+    // A newer sample may turn it on again by prediction.
+    expect(light.update({ rpm: 4760, t: 400 }, 610).active).toBe(true);
+  });
+
   it('stays on while RPM is within the hysteresis band', () => {
     const light = new ShiftLight({ thresholdRpm: 5000, hysteresisRpm: 200, minOnMs: 0 });
     light.update({ rpm: 5050, t: 0 }, 0);

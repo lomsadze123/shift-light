@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { mulberry32 } from '../core/random';
-import { type Scenario, SimulatedCar } from './simulatedCar';
+import { mockCarOptions, type Scenario, SimulatedCar } from './simulatedCar';
 
 /** A car on a manual clock. `run(ms)` moves time forward and samples every `everyMs`. */
 function harness(scenario: Scenario, seed = 1) {
@@ -122,5 +122,22 @@ describe('SimulatedCar random', () => {
 describe('SimulatedCar options', () => {
   it('rejects mismatched gear tables', () => {
     expect(() => new SimulatedCar({ riseRates: [1000], gearRatios: [3, 2] })).toThrow();
+  });
+});
+
+describe('mockCarOptions', () => {
+  it('makes the simulated driver cross every allowed threshold', () => {
+    for (let threshold = 1000; threshold <= 9000; threshold += 500) {
+      let t = 0;
+      const car = new SimulatedCar({
+        scenario: 'pull',
+        now: () => t,
+        ...mockCarOptions(threshold),
+      });
+      let max = 0;
+      for (; t < 20_000; t += 10) max = Math.max(max, car.rpm());
+      expect(max).toBeGreaterThan(threshold);
+      expect(car.redlineRpm).toBeGreaterThanOrEqual(car.shiftRpm);
+    }
   });
 });

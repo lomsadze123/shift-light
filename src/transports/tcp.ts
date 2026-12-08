@@ -104,7 +104,9 @@ export class TcpTransport implements Transport {
         for (const listener of [...this.dataListeners]) listener(chunk);
       });
 
-      socket.on('error', (error) => {
+      socket.on('error', (raw: unknown) => {
+        // react-native-tcp-socket emits a plain string (e.g. "Connection reset by peer").
+        const error = raw instanceof Error ? raw : new Error(String(raw));
         if (!settled) {
           fail(error);
         } else {

@@ -11,7 +11,7 @@ The full phased plan, architecture and technical background are in **PLAN.md**. 
 - Work **one phase at a time**, in order.
 - **Before starting a phase:** restate its goal and list the files you will create or change.
 - **After finishing a phase:**
-  1. Run `npm run format`, then `npm test` and `npx expo lint`.
+  1. Run `npm run format`, then `npm run typecheck`, `npm test` and `npx expo lint`.
   2. Summarize what you did and why.
   3. Tell me exactly what I need to verify manually (the phase's "Done when").
   4. **Then stop and wait for me.**
@@ -59,6 +59,7 @@ The full phased plan, architecture and technical background are in **PLAN.md**. 
 | --------------------------- | ----------------------------------------------------------------- |
 | `npm run format`            | Format the whole project with Prettier                            |
 | `npm run format:check`      | Check formatting without changing files                           |
+| `npm run typecheck`         | Type-check the whole project (`tsc --noEmit`)                     |
 | `npm test`                  | Unit tests (Vitest)                                               |
 | `npm run emu:smoke`         | Talk to the ELM327 emulator over TCP (start `elm -n 35000` first) |
 | `npm run sim`               | Run the core against the simulated car                            |

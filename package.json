@@ -34,6 +34,7 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "emu:smoke": "tsx scripts/emulator-smoke.ts",
@@ -41,6 +42,15 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "make-beep": "tsx scripts/make-beep.ts"
+  },
+  "expo": {
+    "doctor": {
+      "reactNativeDirectoryCheck": {
+        "exclude": [
+          "react-native-tcp-socket"
+        ]
+      }
+    }
   },
   "private": true
 }

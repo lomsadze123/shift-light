@@ -19,6 +19,17 @@ export interface SimulatedCarOptions {
   random?: Random;
 }
 
+/**
+ * Options for a simulated car whose driver always crosses `thresholdRpm`: it shifts 400 RPM
+ * above it, and the redline stays at least 800 above. Used by the app's Mock connection and by
+ * `npm run sim`, so every allowed threshold can be tried.
+ */
+export function mockCarOptions(
+  thresholdRpm: number,
+): Required<Pick<SimulatedCarOptions, 'shiftRpm' | 'redlineRpm'>> {
+  return { shiftRpm: thresholdRpm + 400, redlineRpm: Math.max(6800, thresholdRpm + 800) };
+}
+
 const STEP_MS = 5; // simulation resolution
 const MAX_CATCH_UP_MS = 60_000; // after a long pause, only simulate the last minute
 const IDLE_HOLD_MS = 1500; // pull: time at idle between pulls

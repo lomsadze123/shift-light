@@ -14,7 +14,7 @@ import { Elm327 } from '../src/core/elm327';
 import { RpmPoller, type RpmSample } from '../src/core/rpmPoller';
 import { DEFAULT_SHIFT_LIGHT_CONFIG, ShiftLight } from '../src/core/shiftLight';
 import { MockTransport } from '../src/transports/mock';
-import { type Scenario, SimulatedCar } from '../src/transports/simulatedCar';
+import { mockCarOptions, type Scenario, SimulatedCar } from '../src/transports/simulatedCar';
 
 const SCENARIOS: Scenario[] = ['pull', 'cruise', 'random'];
 const FRAME_MS = 16; // like a 60 Hz screen
@@ -72,7 +72,8 @@ async function main(): Promise<void> {
     log.subscribe((entry) => console.log(`    [${entry.dir}] ${showControlChars(entry.text)}`));
   }
 
-  const car = new SimulatedCar({ scenario });
+  // The simulated driver shifts 400 RPM above the threshold, so every threshold gets crossed.
+  const car = new SimulatedCar({ scenario, ...mockCarOptions(thresholdRpm) });
   // Remember the gear at the moment the mock measures RPM, not when we print later.
   let measuredGear = car.gear;
   const rpmSource = {

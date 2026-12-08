@@ -37,11 +37,15 @@ export function shortUuid(uuid: string): string {
 }
 
 /**
- * Standard services defined by the Bluetooth SIG (0x18xx: Generic Access, Generic Attribute,
- * Device Information, Battery, ...). They never carry ELM327 traffic.
+ * Standard services from the Bluetooth SIG that never carry ELM327 traffic: Generic Access,
+ * Generic Attribute, Device Information, Battery. Only these are skipped, not the whole 0x18xx
+ * range: some adapters (e.g. vLinker) use the unassigned 0x18F0 for their serial data
+ * (2AF0 notify, 2AF1 write).
  */
+const STANDARD_SERVICES = new Set(['1800', '1801', '180A', '180F']);
+
 function isStandardService(serviceUUID: string): boolean {
-  return /^18[0-9A-F]{2}$/.test(shortUuid(serviceUUID));
+  return STANDARD_SERVICES.has(shortUuid(serviceUUID));
 }
 
 function pickNotify(chars: CharacteristicInfo[]): CharacteristicInfo | undefined {
@@ -128,6 +132,23 @@ export interface ScannedDevice {
   id: string;
   name: string | null;
   rssi: number | null;
+}
+
+/**
+ * Add a scan report to the list. A device can be reported more than once, and its name often
+ * comes only in a later report (the scan response), so an existing entry is updated, not
+ * ignored. Returns the same array when nothing changed, so React can skip a re-render.
+ */
+export function mergeScanResult(list: ScannedDevice[], device: ScannedDevice): ScannedDevice[] {
+  const index = list.findIndex((d) => d.id === device.id);
+  if (index === -1) return [...list, device];
+  const old = list[index];
+  const name = device.name ?? old.name;
+  const rssi = device.rssi ?? old.rssi;
+  if (name === old.name && rssi === old.rssi) return list;
+  const next = [...list];
+  next[index] = { ...old, name, rssi };
+  return next;
 }
 
 /** Names that OBD-II adapters commonly advertise (vLinker, Vgate, OBDII, ELM327, V-LINK). */

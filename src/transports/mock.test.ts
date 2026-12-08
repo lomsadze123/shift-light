@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Elm327 } from '../core/elm327';
-import { TimeoutError } from '../core/elm327Errors';
+import { NoDataError, TimeoutError } from '../core/elm327Errors';
 import { mulberry32 } from '../core/random';
 import { MockTransport, type MockTransportOptions } from './mock';
 
@@ -169,6 +169,29 @@ describe('MockTransport protocol', () => {
     expect(received()).toBe(''); // the pending answer was cancelled
     await expect(mock.write('ATI\r')).rejects.toThrow('Not connected');
   });
+
+  it('cancels a connect in progress on disconnect', async () => {
+    const mock = new MockTransport({ connectDelayMs: 50 });
+    const connecting = mock.connect();
+    const rejected = expect(connecting).rejects.toThrow('Connection cancelled');
+    await mock.disconnect();
+    await rejected;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mock.isConnected).toBe(false);
+
+    const again = mock.connect(); // usable afterwards
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(again).resolves.toBeUndefined();
+  });
+
+  it('rejects a second connect', async () => {
+    const mock = new MockTransport({ connectDelayMs: 50 });
+    const first = mock.connect();
+    await expect(mock.connect()).rejects.toThrow('Already connected or connecting');
+    await vi.advanceTimersByTimeAsync(50);
+    await first;
+    await expect(mock.connect()).rejects.toThrow('Already connected or connecting');
+  });
 });
 
 describe('MockTransport with the Elm327 driver', () => {
@@ -208,5 +231,26 @@ describe('MockTransport with the Elm327 driver', () => {
     const rejected = expect(read).rejects.toBeInstanceOf(TimeoutError);
     await vi.advanceTimersByTimeAsync(1000);
     await rejected;
+  });
+});
+
+describe('MockTransport ignition', () => {
+  it('answers NO DATA to OBD requests while the ignition is off', async () => {
+    const mock = new MockTransport({ car: { rpm: () => 3000 }, timeoutRate: 0 });
+    const connecting = mock.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    await connecting;
+    const elm = new Elm327(mock);
+
+    mock.ignitionOn = false;
+    const off = elm.readRpm();
+    const rejected = expect(off).rejects.toBeInstanceOf(NoDataError);
+    await vi.advanceTimersByTimeAsync(500);
+    await rejected;
+
+    mock.ignitionOn = true;
+    const on = elm.readRpm();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(on).resolves.toBe(3000);
   });
 });

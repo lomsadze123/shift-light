@@ -9,6 +9,8 @@ interface Props {
   connection: ConnectionState;
   stats: PollerStats | null;
   error: string | null;
+  /** While connected: why the car is not answering right now. */
+  carError: string | null;
 }
 
 const LABELS: Record<ConnectionState, string> = {
@@ -19,11 +21,12 @@ const LABELS: Record<ConnectionState, string> = {
   failed: 'Connection failed',
 };
 
-/** One line: state, sample rate, round-trip time, errors. */
+/** State, sample rate, round-trip time, errors; plus why the car is silent, if it is. */
 export const ConnectionStatus = memo(function ConnectionStatus({
   connection,
   stats,
   error,
+  carError,
 }: Props) {
   const bad = connection === 'lost' || connection === 'failed';
   const parts = [LABELS[connection]];
@@ -35,10 +38,13 @@ export const ConnectionStatus = memo(function ConnectionStatus({
     );
   }
 
+  const silent = connection === 'connected' && carError !== null;
+
   return (
-    <Text style={[styles.text, bad && styles.bad]} numberOfLines={bad ? 6 : 2}>
+    <Text style={[styles.text, bad && styles.bad]} numberOfLines={bad ? 6 : 3}>
       {parts.join(' · ')}
       {bad && error ? `\n${error}` : ''}
+      {silent && <Text style={styles.bad}>{`\nCar not answering: ${carError}`}</Text>}
     </Text>
   );
 });

@@ -112,7 +112,11 @@ shift-light/
 │   │   ├── rpmPoller.test.ts
 │   │   ├── shiftLight.ts          # threshold + prediction + hysteresis (pure)
 │   │   ├── shiftLight.test.ts
-│   │   └── debugLog.ts            # ring buffer of raw TX/RX lines
+│   │   ├── debugLog.ts            # ring buffer of raw TX/RX lines
+│   │   ├── session.ts             # one connection end to end: transport → driver → poller → logic
+│   │   ├── session.test.ts
+│   │   ├── flash.ts               # flash timing, enforces the 3 Hz rule
+│   │   └── flash.test.ts
 │   ├── transports/
 │   │   ├── simulatedCar.ts        # pure: physics-ish RPM simulation
 │   │   ├── mock.ts                # pure: MockTransport answering like an ELM327
@@ -122,7 +126,7 @@ shift-light/
 │   │   └── ble.ts                 # RN only: react-native-ble-plx (Phase 7)
 │   └── ui/
 │       ├── ShiftLightScreen.tsx   # the one and only screen
-│       ├── useShiftLight.ts       # hook wiring transport → driver → poller → logic
+│       ├── useShiftLight.ts       # thin hook over core/session.ts: builds transports, frame loop
 │       ├── FlashOverlay.tsx
 │       ├── RpmDisplay.tsx
 │       ├── ThresholdControl.tsx
@@ -409,7 +413,7 @@ Do the phases in order. Do not start a phase until the previous one's "Done when
    - `@react-native-async-storage/async-storage`
    - `expo-haptics` (optional)
 2. `scripts/make-beep.ts`: generates `assets/beep.wav`, a short sine tone of about 1 kHz and about 120 ms. Add an npm script for it.
-3. `src/ui/useShiftLight.ts`: owns the pipeline (transport → `Elm327` → `RpmPoller` → `shiftLight`). It exposes `{ connection, rpm, active, stats, connect(kind, options), disconnect() }` and re-renders only on new samples.
+3. `src/ui/useShiftLight.ts`: owns the pipeline (transport → `Elm327` → `RpmPoller` → `shiftLight`). It exposes `{ connection, rpm, active, stats, connect(kind, options), disconnect() }` and re-renders only on new samples. (Since the pre-Phase-8 audit, the pipeline lives in the pure, tested `src/core/session.ts`; the hook builds the transports and refreshes the view every frame while connecting or connected.)
 4. Components:
    - **`RpmDisplay`**: huge digits, readable at a glance.
    - **`FlashOverlay`**: full-screen bright color pulsing at **2–3 Hz** while active (never faster than 3 Hz, see Section 7).
@@ -517,6 +521,14 @@ Do the phases in order. Do not start a phase until the previous one's "Done when
 - The driver never touches the phone while moving.
 - The phone is mounted.
 - Follow local traffic laws.
+
+**Notes from the pre-Phase-8 audit (do these as part of this phase):**
+
+- **First step (Claude Code):** settings for the ATAT level (0/1/2) and the RPM command (`auto` / `010C1` / `010C`), applied on the next Connect, and show the active ones in `ConnectionStatus`. Both are hardcoded today (`ATAT2`, auto-detect), so step 1 above would need code edits. Also: in `auto`, a single transient error during the `010C1` probe makes the whole session use `010C`.
+- **Measure before tuning:** note samples/s, p95 round trip and how often timeouts happen (the stats count errors). The request timeout (500 ms) and `drainMs` (500 ms) should only change with this data: a lost request now costs about 1–2 s of NO DATA, since the driver waits for the late answer and resyncs with `ATI`.
+- **Slow links:** below about 7 samples/s the 400 ms `rateWindowMs` holds fewer than 3 samples, so prediction (and `leadMs`) silently does nothing. If the car is that slow, widen the window (PLAN's original 600 ms) or make it adapt to the sample rate.
+- **Beep over car Bluetooth / CarPlay:** if the phone is connected to the car, the beep goes to the head unit. It can be inaudible, take over the radio, or lag 150–300 ms behind the flash. Calibrate `leadMs` on the flash only, and consider a beep on/off setting.
+- **Interrupt semantics:** check the vLinker MC+ / ELM327 datasheet section "Interrupting the ELM327". The driver never writes OBD requests into a busy adapter any more, but the datasheet will tell whether the leftover of an interrupted command can run.
 
 ---
 

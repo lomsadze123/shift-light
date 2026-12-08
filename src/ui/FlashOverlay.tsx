@@ -1,41 +1,58 @@
-import { useEffect, useState } from 'react';
-import { Animated, StyleSheet } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Easing, StyleSheet } from 'react-native';
 
+import { FLASH_PERIOD_MS, nextOnsetDelayMs } from '../core/flash';
 import { colors } from './theme';
 
-/** Flash rate. Photosensitivity rule (PLAN.md, Section 7): must stay at 3 Hz or slower. */
-export const FLASH_HZ = 2.5;
+/** A phase value inside the dark half: the overlay is invisible there. */
+const DARK = 0.75;
 
 /**
  * Full-screen flashing layer. Rendered behind the content, so the white RPM digits stay
  * readable on the red. Hard on/off steps (no fade) give the strongest signal.
+ *
+ * The pulse is a native-driver loop (it runs on the UI thread, so the rhythm stays even when
+ * JavaScript is busy): a phase goes 0 → 1 once per period, bright for the first half and dark
+ * for the second. The 3 Hz rule (src/core/flash.ts) also holds when the light goes off and on
+ * again quickly: the next pulse then waits until a full period after the previous flash ended.
+ * Turning off is always immediate.
  */
 export function FlashOverlay({ active }: { active: boolean }) {
-  const [opacity] = useState(() => new Animated.Value(0));
+  const [phase] = useState(() => new Animated.Value(DARK));
+  const opacity = useMemo(
+    () => phase.interpolate({ inputRange: [0, 0.499, 0.5, 1], outputRange: [1, 1, 0, 0] }),
+    [phase],
+  );
+  /** When the last flash that showed a pulse ended. */
+  const lastFlashEnded = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!active) {
-      opacity.setValue(0);
-      return;
-    }
-    const halfPeriodMs = 1000 / FLASH_HZ / 2;
-    const step = (toValue: number) =>
-      Animated.timing(opacity, { toValue, duration: 0, useNativeDriver: true });
-    // The native driver runs the animation on the UI thread: smooth even when JS is busy.
+    if (!active) return;
+    let started = false;
     const loop = Animated.loop(
-      Animated.sequence([
-        step(1),
-        Animated.delay(halfPeriodMs),
-        step(0),
-        Animated.delay(halfPeriodMs),
-      ]),
+      Animated.timing(phase, {
+        toValue: 1,
+        duration: FLASH_PERIOD_MS,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
     );
-    loop.start();
-    return () => {
-      loop.stop();
-      opacity.setValue(0);
+    const start = () => {
+      started = true;
+      phase.setValue(0);
+      loop.start();
     };
-  }, [active, opacity]);
+    const delayMs = nextOnsetDelayMs(lastFlashEnded.current, performance.now());
+    const timer = delayMs > 0 ? setTimeout(start, delayMs) : null;
+    if (timer === null) start();
+
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      loop.stop();
+      phase.setValue(DARK);
+      if (started) lastFlashEnded.current = performance.now();
+    };
+  }, [active, phase]);
 
   return <Animated.View style={[styles.flash, { opacity }]} />;
 }

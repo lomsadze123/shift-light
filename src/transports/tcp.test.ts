@@ -47,8 +47,9 @@ class FakeSocket implements SocketLike {
   emitData(data: Uint8Array | string): void {
     this.dataListeners.forEach((l) => l(data));
   }
-  emitError(error: Error): void {
-    this.errorListeners.forEach((l) => l(error));
+  /** react-native-tcp-socket passes a plain string instead of an Error. */
+  emitError(error: Error | string): void {
+    this.errorListeners.forEach((l) => l(error as Error));
   }
   emitClose(): void {
     if (this.closed) return;
@@ -189,6 +190,28 @@ describe('TcpTransport close', () => {
     expect(onClose).toHaveBeenCalledWith(error);
     expect(transport.isConnected).toBe(false);
     await expect(transport.write('ATZ\r')).rejects.toThrow('Not connected');
+  });
+
+  it('turns a string error (react-native-tcp-socket) into an Error', async () => {
+    const { transport, socket } = await connected();
+    const onClose = vi.fn();
+    transport.onClose(onClose);
+
+    socket.emitError('Connection reset by peer');
+    socket.emitClose();
+
+    const reported = onClose.mock.calls[0][0] as unknown;
+    expect(reported).toBeInstanceOf(Error);
+    expect((reported as Error).message).toBe('Connection reset by peer');
+  });
+
+  it('rejects connect with an Error when a string error comes first', async () => {
+    const { transport, sockets } = setup();
+    const pending = transport.connect();
+    sockets[0].emitError('Connection refused');
+    const error = await pending.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('Connection refused');
   });
 
   it('reports a clean remote close with no error', async () => {

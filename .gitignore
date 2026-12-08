@@ -41,4 +41,4 @@ yarn-error.*
 /android
 
 # ELM327 emulator log (written when `elm` runs in this folder)
-elm.log
+elm.log*

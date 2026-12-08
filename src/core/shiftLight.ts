@@ -49,6 +49,12 @@ export class ShiftLight {
   private samples: RpmSample[] = [];
   private active = false;
   private onSince = 0;
+  /**
+   * Time of the newest sample when the light last turned off. A prediction from that same sample
+   * may not turn it back on: between samples the prediction keeps growing with the sample's age,
+   * which would make the light blink off and on without any new measurement.
+   */
+  private offSampleT = -Infinity;
 
   constructor(config: Partial<ShiftLightConfig> & Pick<ShiftLightConfig, 'thresholdRpm'>) {
     this.config = { ...DEFAULT_SHIFT_LIGHT_CONFIG, ...config };
@@ -66,6 +72,7 @@ export class ShiftLight {
   reset(): void {
     this.samples = [];
     this.active = false;
+    this.offSampleT = -Infinity;
   }
 
   update(sample: RpmSample | null, now: number): ShiftLightState {
@@ -85,7 +92,8 @@ export class ShiftLight {
     const predicted = rate > 0 ? last.rpm + (rate * (leadMs + ageMs)) / 1000 : last.rpm;
 
     if (!this.active) {
-      if (last.rpm >= thresholdRpm || (rate > 0 && predicted >= thresholdRpm)) {
+      const predictedOn = rate > 0 && predicted >= thresholdRpm && last.t > this.offSampleT;
+      if (last.rpm >= thresholdRpm || predictedOn) {
         this.active = true;
         this.onSince = now;
       }
@@ -95,6 +103,7 @@ export class ShiftLight {
       now - this.onSince >= minOnMs
     ) {
       this.active = false;
+      this.offSampleT = last.t;
     }
 
     return {

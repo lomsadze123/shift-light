@@ -4,6 +4,7 @@ import {
   base64ToText,
   type CharacteristicInfo,
   isLikelyAdapter,
+  mergeScanResult,
   selectCharacteristics,
   shortUuid,
   sortDevices,
@@ -83,6 +84,22 @@ describe('selectCharacteristics', () => {
     expect(result?.notify.uuid).toBe(`0000fff1${BASE}`);
     expect(result?.write.uuid).toBe(`0000fff2${BASE}`);
     expect(result?.withResponse).toBe(true);
+  });
+
+  it('uses an 18F0 service (2AF0 notify, 2AF1 write): 18xx is not all standard', () => {
+    const result = selectCharacteristics([
+      char(`00001801${BASE}`, `00002a05${BASE}`, { isIndicatable: true }),
+      char(`000018f0${BASE}`, `00002af0${BASE}`, { isNotifiable: true }),
+      char(`000018f0${BASE}`, `00002af1${BASE}`, {
+        isWritableWithResponse: true,
+        isWritableWithoutResponse: true,
+      }),
+    ]);
+    expect(result).toEqual({
+      notify: { serviceUUID: `000018f0${BASE}`, uuid: `00002af0${BASE}` },
+      write: { serviceUUID: `000018f0${BASE}`, uuid: `00002af1${BASE}` },
+      withResponse: false,
+    });
   });
 
   it('prefers a service that has both over the first one with only half', () => {
@@ -199,5 +216,31 @@ describe('sortDevices', () => {
     ];
     sortDevices(devices);
     expect(devices[0].id).toBe('a');
+  });
+});
+
+describe('mergeScanResult', () => {
+  it('adds new devices in the order they are found', () => {
+    const list = mergeScanResult([{ id: 'a', name: 'A', rssi: -50 }], {
+      id: 'b',
+      name: null,
+      rssi: -70,
+    });
+    expect(list.map((d) => d.id)).toEqual(['a', 'b']);
+  });
+
+  it('keeps a name that arrives in a later report', () => {
+    const first = mergeScanResult([], { id: 'x', name: null, rssi: -60 });
+    const named = mergeScanResult(first, { id: 'x', name: 'vLinker MC-IOS', rssi: -58 });
+    expect(named).toEqual([{ id: 'x', name: 'vLinker MC-IOS', rssi: -58 }]);
+    // A later report without a name does not erase it.
+    expect(mergeScanResult(named, { id: 'x', name: null, rssi: -61 })).toEqual([
+      { id: 'x', name: 'vLinker MC-IOS', rssi: -61 },
+    ]);
+  });
+
+  it('returns the same array when nothing changed', () => {
+    const list = [{ id: 'x', name: 'OBDII', rssi: -60 }];
+    expect(mergeScanResult(list, { id: 'x', name: null, rssi: null })).toBe(list);
   });
 });

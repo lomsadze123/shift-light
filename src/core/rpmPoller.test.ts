@@ -115,6 +115,7 @@ describe('RpmPoller', () => {
     expect(last.p95RttMs).toBe(100);
     expect(last.errors).toBe(1);
     expect(last.consecutiveErrors).toBe(0);
+    expect(last.lastError).toBeNull(); // cleared by the good samples after it
     poller.stop();
   });
 
@@ -132,37 +133,57 @@ describe('RpmPoller', () => {
     poller.stop();
   });
 
-  it('becomes disconnected after 5 errors in a row and stops polling', async () => {
+  it('keeps polling while the car does not answer, slower after 3 errors in a row', async () => {
     const { poller, reader, states, errors } = setup();
-    for (let i = 0; i < 5; i++) reader.results.push(new Error('timeout'));
+    for (let i = 0; i < 20; i++) reader.results.push(new Error('NO DATA'));
     poller.start();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(5000);
 
-    expect(poller.state).toBe('disconnected');
-    expect(states).toEqual(['running', 'disconnected']);
-    expect(errors).toHaveLength(5);
-
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(reader.calls).toHaveLength(5);
-  });
-
-  it('resets the error count after a good sample', async () => {
-    const { poller, reader } = setup();
-    const e = () => new Error('timeout');
-    reader.results.push(e(), e(), e(), e(), 3000, e(), e(), e(), e());
-    poller.start();
-    await vi.advanceTimersByTimeAsync(900);
+    // Each request takes 100 ms. After failures 3, 4, 5, 6 … it waits 250, 500, 1000, 1000 ms:
+    // requests start at 0, 100, 200, 550, 1150, 2250, 3350, 4450 (fails at 4550, next at 5550).
+    expect(reader.calls).toHaveLength(8);
+    expect(errors).toHaveLength(8);
     expect(poller.state).toBe('running');
+    expect(states).toEqual(['running']);
+    expect(poller.stats()).toMatchObject({ consecutiveErrors: 8, lastError: 'NO DATA' });
     poller.stop();
   });
 
-  it('counts an answer without RPM as an error', async () => {
+  it('a good sample ends the backoff', async () => {
     const { poller, reader, samples } = setup();
-    reader.results.push(null, null, null, null, null);
+    const e = () => new Error('timeout');
+    reader.results.push(e(), e(), e(), e()); // then good answers
     poller.start();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1250); // requests at 0, 100, 200, 550; good one 1150–1250
+    expect(samples).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(samples).toHaveLength(3); // back to back again
+    expect(poller.stats()).toMatchObject({ consecutiveErrors: 0, lastError: null });
+    poller.stop();
+  });
+
+  it('counts an answer without RPM as an error and keeps going', async () => {
+    const { poller, reader, samples, errors } = setup();
+    reader.results.push(null, null, null);
+    poller.start();
+    await vi.advanceTimersByTimeAsync(400);
     expect(samples).toEqual([]);
-    expect(poller.state).toBe('disconnected');
+    expect(errors.map((e) => e.message)).toEqual(Array(3).fill('Answer contained no RPM'));
+    expect(poller.state).toBe('running');
+    await vi.advanceTimersByTimeAsync(500); // after the 250 ms wait, answers come again
+    expect(samples.length).toBeGreaterThan(0);
+    poller.stop();
+  });
+
+  it('stop() ends a backoff wait at once', async () => {
+    const { poller, reader, states } = setup();
+    for (let i = 0; i < 5; i++) reader.results.push(new Error('timeout'));
+    poller.start();
+    await vi.advanceTimersByTimeAsync(400); // waiting 250 ms after the 3rd failure
+    poller.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reader.calls).toHaveLength(3);
+    expect(states).toEqual(['running', 'stopped']);
   });
 
   it('gives up at once when the transport is disconnected', async () => {

@@ -14,6 +14,8 @@ export interface PollerStats {
   /** Failed requests since start(). */
   errors: number;
   consecutiveErrors: number;
+  /** Message of the latest failure, cleared by the next good sample. */
+  lastError: string | null;
 }
 
 export type PollerState = 'stopped' | 'running' | 'disconnected';
@@ -34,8 +36,11 @@ export type RpmPollerEvents = {
 export interface RpmPollerOptions {
   /** Per-request timeout. Shorter than the driver default so a lost request costs less. */
   requestTimeoutMs?: number;
-  /** After this many failures in a row the poller gives up and reports `disconnected`. */
-  maxConsecutiveErrors?: number;
+  /** After this many failures in a row, wait between requests (the car is not answering). */
+  backoffAfterErrors?: number;
+  /** The first wait; it doubles with every further failure, up to maxBackoffMs. */
+  backoffMs?: number;
+  maxBackoffMs?: number;
   statsIntervalMs?: number;
   /** Stats cover this sliding window. */
   statsWindowMs?: number;
@@ -45,11 +50,17 @@ export interface RpmPollerOptions {
 /**
  * Requests RPM back-to-back: the next request starts as soon as the previous one finished,
  * with no fixed interval, so the sample rate is as high as the link allows.
+ *
+ * Only a lost link (DisconnectedError) stops it. When the car does not answer (ignition off,
+ * NO DATA, bus errors), it keeps asking, more slowly, so RPM comes back by itself once the car
+ * answers again. Meanwhile there are no samples, so the shift light shows NO DATA (fail safe).
  */
 export class RpmPoller {
   private readonly events = new Emitter<RpmPollerEvents>();
   private readonly requestTimeoutMs: number;
-  private readonly maxConsecutiveErrors: number;
+  private readonly backoffAfterErrors: number;
+  private readonly backoffMs: number;
+  private readonly maxBackoffMs: number;
   private readonly statsIntervalMs: number;
   private readonly statsWindowMs: number;
   private readonly now: () => number;
@@ -58,17 +69,21 @@ export class RpmPoller {
   /** Bumped on start/stop, so a loop from an earlier run knows it is obsolete. */
   private runId = 0;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private wakeUp: (() => void) | null = null;
   private startedAt = 0;
   private recent: { t: number; rttMs: number }[] = [];
   private errors = 0;
   private consecutiveErrors = 0;
+  private lastError: string | null = null;
 
   constructor(
     private readonly reader: RpmReader,
     options: RpmPollerOptions = {},
   ) {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 500;
-    this.maxConsecutiveErrors = options.maxConsecutiveErrors ?? 5;
+    this.backoffAfterErrors = options.backoffAfterErrors ?? 3;
+    this.backoffMs = options.backoffMs ?? 250;
+    this.maxBackoffMs = options.maxBackoffMs ?? 1000;
     this.statsIntervalMs = options.statsIntervalMs ?? 1000;
     this.statsWindowMs = options.statsWindowMs ?? 2000;
     this.now = options.now ?? (() => Date.now());
@@ -92,6 +107,7 @@ export class RpmPoller {
     this.recent = [];
     this.errors = 0;
     this.consecutiveErrors = 0;
+    this.lastError = null;
     this.statsTimer = setInterval(
       () => this.events.emit('stats', this.stats()),
       this.statsIntervalMs,
@@ -117,6 +133,7 @@ export class RpmPoller {
       p95RttMs: rtts.length > 0 ? rtts[Math.ceil(rtts.length * 0.95) - 1] : 0,
       errors: this.errors,
       consecutiveErrors: this.consecutiveErrors,
+      lastError: this.lastError,
     };
   }
 
@@ -144,6 +161,7 @@ export class RpmPoller {
 
       if (failure === null && rpm !== null) {
         this.consecutiveErrors = 0;
+        this.lastError = null;
         this.recent.push({ t: t1, rttMs: t1 - t0 });
         this.events.emit('sample', { rpm, t: (t0 + t1) / 2 });
         continue;
@@ -152,21 +170,42 @@ export class RpmPoller {
       this.errors++;
       this.consecutiveErrors++;
       const error = failure ?? new Error('Answer contained no RPM');
+      this.lastError = error.message;
       this.events.emit('error', error);
-      if (
-        error instanceof DisconnectedError ||
-        this.consecutiveErrors >= this.maxConsecutiveErrors
-      ) {
+      if (error instanceof DisconnectedError) {
         this.halt('disconnected');
         return;
       }
+      // The car (or adapter) is not answering. Keep asking, but slower.
+      const waitMs = this.currentBackoffMs();
+      if (waitMs > 0) await this.sleep(waitMs);
     }
+  }
+
+  /** 0 for the first few failures in a row, then backoffMs, doubling up to maxBackoffMs. */
+  private currentBackoffMs(): number {
+    const extra = this.consecutiveErrors - this.backoffAfterErrors;
+    if (extra < 0) return 0;
+    return Math.min(this.maxBackoffMs, this.backoffMs * 2 ** extra);
+  }
+
+  /** A wait that halt() can cut short. */
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.wakeUp?.(), ms);
+      this.wakeUp = () => {
+        clearTimeout(timer);
+        this.wakeUp = null;
+        resolve();
+      };
+    });
   }
 
   private halt(state: PollerState): void {
     this.runId++;
     if (this.statsTimer !== null) clearInterval(this.statsTimer);
     this.statsTimer = null;
+    this.wakeUp?.();
     this.setState(state);
   }
 

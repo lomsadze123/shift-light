@@ -52,43 +52,55 @@ function withTimeout<T>(promise: Promise<T>, ms: number, timeoutError: () => Err
 }
 
 /**
- * Resolve once Bluetooth is on. "Unknown" and "Resetting" are passing states (the first time,
- * "Unknown" lasts until the permission prompt is answered), so they are waited out.
+ * Resolves once Bluetooth is on. "Unknown" and "Resetting" are passing states (the first time,
+ * "Unknown" lasts until the permission prompt is answered), so they are waited out. `cancel()`
+ * rejects it at once and stops listening.
  */
-function waitForBluetooth(manager: BleManager, timeoutMs = 30_000): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+function waitForBluetooth(
+  manager: BleManager,
+  timeoutMs = 30_000,
+): { ready: Promise<void>; cancel: () => void } {
+  let finish: (error?: Error) => void = () => {};
+  const ready = new Promise<void>((resolve, reject) => {
     let done = false;
-    const finish = (error?: Error) => {
+    let subscription: Subscription | null = null;
+    finish = (error?: Error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      subscription.remove();
+      subscription?.remove();
       if (error) reject(error);
       else resolve();
     };
     const timer = setTimeout(() => finish(new Error('Bluetooth did not become ready')), timeoutMs);
-    const subscription = manager.onStateChange((state) => {
+    subscription = manager.onStateChange((state) => {
       if (state === 'PoweredOn') finish();
       else if (state in STATE_ERRORS) finish(new Error(STATE_ERRORS[state]));
     }, true);
+    if (done) subscription.remove(); // finished while subscribing
   });
+  return { ready, cancel: () => finish(new Error('Connection cancelled')) };
 }
 
 /**
- * Scan for nearby BLE devices. `onDevice` is called once per device found. Returns a function
- * that stops the scan; it is safe to call at any time, also before scanning has started.
+ * Scan for nearby BLE devices. `onDevice` is called for each report (a device can be reported
+ * again, e.g. once its name is known). `onStarted` is called when scanning really starts, which
+ * can be much later on first use: iOS first asks the user for Bluetooth permission. Returns a
+ * function that stops the scan; it is safe to call at any time, also before scanning started.
  */
 export function startBleScan(
   onDevice: (device: ScannedDevice) => void,
   onError: (message: string) => void,
+  onStarted?: () => void,
 ): () => void {
   const manager = getBleManager();
   let stopped = false;
+  const bluetooth = waitForBluetooth(manager);
 
-  waitForBluetooth(manager)
-    .then(() => {
+  bluetooth.ready
+    .then(async () => {
       if (stopped) return;
-      return manager.startDeviceScan(null, { allowDuplicates: false }, (error, device) => {
+      await manager.startDeviceScan(null, { allowDuplicates: false }, (error, device) => {
         if (stopped) return;
         if (error) {
           onError(describeBleError(error));
@@ -96,6 +108,7 @@ export function startBleScan(
           onDevice({ id: device.id, name: device.name ?? device.localName, rssi: device.rssi });
         }
       });
+      if (!stopped) onStarted?.();
     })
     .catch((error: unknown) => {
       if (!stopped) onError(toError(error).message);
@@ -104,6 +117,7 @@ export function startBleScan(
   return () => {
     if (stopped) return;
     stopped = true;
+    bluetooth.cancel();
     manager.stopDeviceScan().catch(() => {
       // Bluetooth was off or the scan never started; nothing to stop.
     });
@@ -135,8 +149,12 @@ export interface BleTransportOptions {
 export class BleTransport implements Transport {
   private state: 'idle' | 'connecting' | 'open' = 'idle';
   private cancelled = false; // disconnect() called while connecting
+  private cancelWait: (() => void) | null = null; // stops waiting for Bluetooth
+  private connectStarted = false; // this instance called connectToDevice
+  private connecting: Promise<void> | null = null; // settles once connect() has fully unwound
   private closing = false; // disconnect() called while open: the coming disconnect is expected
   private closeError: Error | undefined;
+  private notifyError: Error | undefined; // turning notifications on failed while connecting
   private choice: CharacteristicChoice | null = null;
   private subscriptions: Subscription[] = [];
   private readonly dataListeners = new Set<(chunk: string) => void>();
@@ -156,18 +174,33 @@ export class BleTransport implements Transport {
     return this.state === 'open';
   }
 
-  async connect(): Promise<void> {
-    if (this.state !== 'idle') throw new Error('Already connected or connecting');
+  connect(): Promise<void> {
+    if (this.state !== 'idle') return Promise.reject(new Error('Already connected or connecting'));
+    const attempt = this.runConnect();
+    this.connecting = attempt.then(
+      () => undefined,
+      () => undefined,
+    );
+    return attempt;
+  }
+
+  private async runConnect(): Promise<void> {
     this.state = 'connecting';
     this.cancelled = false;
+    this.connectStarted = false;
     this.closeError = undefined;
+    this.notifyError = undefined;
     const manager = getBleManager();
     const id = this.deviceId;
 
     try {
-      await waitForBluetooth(manager);
+      const bluetooth = waitForBluetooth(manager);
+      this.cancelWait = bluetooth.cancel;
+      await bluetooth.ready;
+      this.cancelWait = null;
       this.throwIfCancelled();
 
+      this.connectStarted = true;
       await withTimeout(
         manager.connectToDevice(id),
         this.connectTimeoutMs,
@@ -208,11 +241,16 @@ export class BleTransport implements Transport {
 
       this.state = 'open';
     } catch (error) {
+      this.cancelWait = null;
       this.cleanup();
       this.state = 'idle';
-      manager.cancelDeviceConnection(id).catch(() => {
-        // Not connected (yet); nothing to cancel.
-      });
+      // Only if we got that far (before connectToDevice the device may belong to another
+      // attempt), and not when disconnect() cancelled us: it already did this.
+      if (this.connectStarted && !this.cancelled) {
+        manager.cancelDeviceConnection(id).catch(() => {
+          // Not connected (yet); nothing to cancel.
+        });
+      }
       throw toError(error);
     }
   }
@@ -221,9 +259,15 @@ export class BleTransport implements Transport {
     if (this.state === 'idle') return;
     const manager = getBleManager();
     if (this.state === 'connecting') {
-      // connect() notices and cleans up; cancelling also aborts a pending connectToDevice.
+      // connect() notices and cleans up. Cancelling also aborts a pending connectToDevice.
       this.cancelled = true;
-      await manager.cancelDeviceConnection(this.deviceId).catch(() => {});
+      this.cancelWait?.();
+      if (this.connectStarted) {
+        await manager.cancelDeviceConnection(this.deviceId).catch(() => {});
+      }
+      // Resolve only once connect() has unwound: the next attempt (maybe to the same adapter)
+      // starts when this resolves, and nothing of this attempt may touch it.
+      await this.connecting;
       return;
     }
     this.closing = true;
@@ -313,6 +357,7 @@ export class BleTransport implements Transport {
     const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
       this.throwIfCancelled();
+      if (this.notifyError) throw this.notifyError;
       const characteristics = await manager.characteristicsForDevice(
         this.deviceId,
         notify.serviceUUID,
@@ -320,13 +365,27 @@ export class BleTransport implements Transport {
       if (characteristics.find((c) => c.uuid === notify.uuid)?.isNotifying) return;
       await sleep(50);
     }
+    if (this.notifyError) throw this.notifyError;
     this.log?.('BLE: notifications not confirmed after 2 s, continuing anyway');
   }
 
   private handleNotification(error: BleError | null, value: string | null): void {
     if (error) {
+      if (this.state === 'connecting') {
+        // Turning notifications on failed, e.g. the adapter wants pairing or encryption. Fail
+        // the connect with this reason instead of a misleading "ATZ: no answer" later.
+        if (!this.notifyError) {
+          const uuid = this.choice ? shortUuid(this.choice.notify.uuid) : '?';
+          this.notifyError = new Error(
+            `Could not enable notifications on ${uuid}: ${describeBleError(error)}`,
+          );
+          this.log?.(`BLE: ${this.notifyError.message}`);
+        }
+        return;
+      }
       // Also fires when we disconnect on purpose; only an unexpected error ends the connection.
-      if (this.state === 'open' && !this.closing) {
+      // Keep the first error: iOS follows it with a less useful "Operation was cancelled".
+      if (this.state === 'open' && !this.closing && !this.closeError) {
         this.closeError = new Error(`Notifications stopped: ${describeBleError(error)}`);
         getBleManager()
           .cancelDeviceConnection(this.deviceId)

@@ -55,6 +55,7 @@ export function ShiftLightScreen() {
             connection={shiftLight.connection}
             stats={shiftLight.stats}
             error={shiftLight.error}
+            carError={shiftLight.carError}
           />
           <ThresholdControl
             value={settings.thresholdRpm}

@@ -35,6 +35,8 @@ type Timer = ReturnType<typeof setTimeout>;
  */
 export class MockTransport implements Transport {
   readonly car: RpmSource;
+  /** Set to false to simulate the ignition being off: OBD requests then answer NO DATA. */
+  ignitionOn = true;
   private readonly latencyMs: number;
   private readonly jitterMs: number;
   private readonly timeoutRate: number;
@@ -42,6 +44,7 @@ export class MockTransport implements Transport {
   private readonly connectDelayMs: number;
 
   private connected = false;
+  private abortConnect: ((error: Error) => void) | null = null;
   private input = '';
   private busy = false;
   private pendingTimer: Timer | null = null;
@@ -69,17 +72,31 @@ export class MockTransport implements Transport {
   }
 
   connect(): Promise<void> {
-    if (this.connected) return Promise.reject(new Error('Already connected'));
-    return new Promise<void>((resolve) => {
-      this.schedule(() => {
+    if (this.connected || this.abortConnect) {
+      return Promise.reject(new Error('Already connected or connecting'));
+    }
+    return new Promise<void>((resolve, reject) => {
+      const timer = this.schedule(() => {
+        this.abortConnect = null;
         this.connected = true;
         this.resetAdapter();
         resolve();
       }, this.connectDelayMs);
+      this.abortConnect = (error) => {
+        clearTimeout(timer);
+        this.timers.delete(timer);
+        this.abortConnect = null;
+        reject(error);
+      };
     });
   }
 
   async disconnect(): Promise<void> {
+    if (this.abortConnect) {
+      // Like TCP and BLE: disconnecting while connecting cancels the connect.
+      this.abortConnect(new Error('Connection cancelled'));
+      return;
+    }
     if (!this.connected) return;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
@@ -147,6 +164,8 @@ export class MockTransport implements Transport {
   }
 
   private answer(command: string): string[] {
+    // Ignition off: the adapter is powered by the OBD port, but no ECU answers.
+    if (!this.ignitionOn && /^0[19]/.test(command)) return ['NO DATA'];
     switch (command) {
       case 'ATZ':
       case 'ATWS':

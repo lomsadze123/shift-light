@@ -3,7 +3,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Settings } from '../core/settings';
 import { startBleScan } from '../transports/ble';
-import { isLikelyAdapter, type ScannedDevice, sortDevices } from '../transports/bleHelpers';
+import {
+  isLikelyAdapter,
+  mergeScanResult,
+  type ScannedDevice,
+  sortDevices,
+} from '../transports/bleHelpers';
 import { colors, spacing } from './theme';
 
 const SCAN_MS = 10_000;
@@ -26,7 +31,8 @@ export const BleSettings = memo(function BleSettings({
   onChange,
   disabled,
 }: Props) {
-  const [scanning, setScanning] = useState(false);
+  // 'waiting': asked to scan, Bluetooth not ready yet (on first use iOS asks for permission).
+  const [scan, setScan] = useState<'off' | 'waiting' | 'on'>('off');
   const [found, setFound] = useState<ScannedDevice[]>([]);
   const [scanError, setScanError] = useState<string | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
@@ -34,32 +40,33 @@ export const BleSettings = memo(function BleSettings({
   const stopScan = useCallback(() => {
     stopRef.current?.();
     stopRef.current = null;
-    setScanning(false);
+    setScan('off');
   }, []);
 
   const startScan = useCallback(() => {
     stopRef.current?.();
     setFound([]);
     setScanError(null);
-    setScanning(true);
+    setScan('waiting');
     stopRef.current = startBleScan(
-      (device) =>
-        setFound((list) => (list.some((d) => d.id === device.id) ? list : [...list, device])),
+      (device) => setFound((list) => mergeScanResult(list, device)),
       (error) => {
         stopRef.current?.();
         stopRef.current = null;
-        setScanning(false);
+        setScan('off');
         setScanError(error);
       },
+      () => setScan('on'),
     );
   }, []);
 
   // Scanning costs battery and slows down connecting: stop after a while, and when connecting.
+  // The time counts from when scanning really started, not from the permission prompt.
   useEffect(() => {
-    if (!scanning) return;
+    if (scan !== 'on') return;
     const timer = setTimeout(stopScan, SCAN_MS);
     return () => clearTimeout(timer);
-  }, [scanning, stopScan]);
+  }, [scan, stopScan]);
 
   useEffect(() => {
     if (disabled && stopRef.current) stopScan();
@@ -68,6 +75,7 @@ export const BleSettings = memo(function BleSettings({
   useEffect(() => () => stopRef.current?.(), []);
 
   const choose = (device: ScannedDevice) => {
+    if (disabled) return; // never switch adapters during a session
     stopScan();
     setFound([]);
     onChange({ bleDeviceId: device.id, bleDeviceName: device.name ?? '' });
@@ -76,7 +84,8 @@ export const BleSettings = memo(function BleSettings({
   // Phones see lots of anonymous BLE devices (headphones, trackers, TVs); adapters have a name.
   const named = sortDevices(found.filter((d) => d.name)).slice(0, MAX_ROWS);
   const unnamed = found.filter((d) => !d.name).length;
-  const showList = scanning || found.length > 0;
+  // Hidden while connecting or connected, so a stray tap cannot change the saved adapter.
+  const showList = !disabled && (scan !== 'off' || found.length > 0);
 
   return (
     <View style={styles.container}>
@@ -90,14 +99,14 @@ export const BleSettings = memo(function BleSettings({
         <Pressable
           accessibilityRole="button"
           disabled={disabled}
-          onPress={scanning ? stopScan : startScan}
+          onPress={scan === 'off' ? startScan : stopScan}
           style={({ pressed }) => [
             styles.scan,
             disabled && styles.disabled,
             pressed && styles.pressed,
           ]}
         >
-          <Text style={styles.scanText}>{scanning ? 'Stop' : 'Scan'}</Text>
+          <Text style={styles.scanText}>{scan === 'off' ? 'Scan' : 'Stop'}</Text>
         </Pressable>
       </View>
 
@@ -111,7 +120,8 @@ export const BleSettings = memo(function BleSettings({
               <Pressable
                 key={device.id}
                 accessibilityRole="button"
-                accessibilityState={{ selected }}
+                accessibilityState={{ selected, disabled }}
+                disabled={disabled}
                 onPress={() => choose(device)}
                 style={({ pressed }) => [
                   styles.device,
@@ -130,7 +140,13 @@ export const BleSettings = memo(function BleSettings({
             );
           })}
           <Text style={styles.muted}>
-            {scanning ? 'Scanning…' : named.length === 0 ? 'No named devices found.' : ''}
+            {scan === 'waiting'
+              ? 'Waiting for Bluetooth…'
+              : scan === 'on'
+                ? 'Scanning…'
+                : named.length === 0
+                  ? 'No named devices found.'
+                  : ''}
             {unnamed > 0 ? ` ${unnamed} unnamed hidden.` : ''}
           </Text>
         </View>
